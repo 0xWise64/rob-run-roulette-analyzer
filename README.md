@@ -43,9 +43,9 @@ and "the result lands N pockets after the previous one") is tested with an anyti
 |---|---|
 | Fair, 400 sessions of 6,000 spins | confirmed 0 times (guarantee: at most 1%) |
 | One number at 1/20 instead of 1/37 | confirmed after about 1,650 spins |
-| Red at 55% of non-zero spins | confirmed after about 4,100 spins |
-| Result lands ~12 pockets after the last one (spread 6) | confirmed after about 120 spins |
-| Same, spread 3 | confirmed after about 30 spins |
+| Red at 55% of non-zero spins | confirmed after about 4,650 spins |
+| Result lands ~12 pockets after the last one (spread 6) | confirmed after about 100 spins |
+| Same, spread 3 | confirmed after about 25 spins |
 
 So a real number or colour bias needs thousands of spins to prove; a sloppy "physics" pattern shows
 up within a session.
