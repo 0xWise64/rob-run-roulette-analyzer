@@ -1,0 +1,7 @@
+# Needed to run the analyzer (Python 3.11 on Windows; tkinter ships with Python)
+numpy>=1.23
+opencv-python>=4.8
+
+# Only needed to retrain the digit model (training/train_digits.py):
+# Pillow>=10
+# scikit-learn>=1.2

@@ -1,0 +1,13 @@
+# Personal data the analyzer writes while you play
+history*.csv
+config.json
+events.log
+error.log
+captures/
+
+# Digit shapes cut from the game's own screen (the game's artwork, not ours to share)
+training/game_glyphs.npz
+
+# Python
+__pycache__/
+*.pyc
