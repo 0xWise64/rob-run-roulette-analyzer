@@ -95,6 +95,15 @@ def print_window(hwnd, width: int, height: int) -> np.ndarray | None:
 
 
 class BackgroundView:
+    """Off-screen helper showing two live pieces of the game window:
+
+    the watched patch (countdown and result diamond) in its top-left corner,
+    and the player's chip tray below it.
+    """
+
+    WIDTH = max(W, R.TRAY_W)
+    HEIGHT = H + R.TRAY_H
+
     def __init__(self, parent: tk.Misc) -> None:
         self.top = tk.Toplevel(parent)
         self.top.overrideredirect(True)
@@ -104,20 +113,20 @@ class BackgroundView:
         self.top.update()
         self.hwnd = _user32.GetAncestor(self.top.winfo_id(), 2)      # GA_ROOT
         self.game = None
-        self.thumb = None
+        self.thumbs: list = []
         self.ready = False          # read by the monitor thread
         self.state = "closed"       # closed | minimized | ok | error
 
     def _park(self) -> None:
         """Keep the helper outside every monitor."""
         x = _user32.GetSystemMetrics(76) + _user32.GetSystemMetrics(78) + 400   # right of the virtual screen
-        self.top.geometry(f"{W}x{H}+{x}+0")
+        self.top.geometry(f"{self.WIDTH}x{self.HEIGHT}+{x}+0")
 
     def _drop(self) -> None:
         self.ready = False
-        if self.thumb is not None:
-            _dwm.DwmUnregisterThumbnail(self.thumb)
-        self.thumb = None
+        for thumb in self.thumbs:
+            _dwm.DwmUnregisterThumbnail(thumb)
+        self.thumbs = []
         self.game = None
 
     def ensure(self) -> None:
@@ -127,13 +136,16 @@ class BackgroundView:
             self._drop()
             self.state = "closed"
             return
-        if game != self.game or self.thumb is None:
+        if game != self.game or len(self.thumbs) != 2:
             self._drop()
-            thumb = wintypes.HANDLE()
-            if _dwm.DwmRegisterThumbnail(self.hwnd, game, ctypes.byref(thumb)) != 0:
-                self.state = "error"
-                return
-            self.game, self.thumb = game, thumb
+            for _ in range(2):
+                thumb = wintypes.HANDLE()
+                if _dwm.DwmRegisterThumbnail(self.hwnd, game, ctypes.byref(thumb)) != 0:
+                    self._drop()
+                    self.state = "error"
+                    return
+                self.thumbs.append(thumb)
+            self.game = game
         rc = wintypes.RECT()
         _user32.GetClientRect(game, ctypes.byref(rc))
         if _user32.IsIconic(game) or rc.right <= 0 or rc.bottom <= 0:
@@ -142,25 +154,42 @@ class BackgroundView:
             return
         s = rc.bottom / R.REF_H
         cx = rc.right / 2.0
-        props = _THUMB_PROPS()
-        props.dwFlags = 0x1 | 0x2 | 0x4 | 0x8 | 0x10   # dest, source, opacity, visible, client area only
-        props.rcDestination = wintypes.RECT(0, 0, W, H)
-        props.rcSource = wintypes.RECT(int(round(cx - R.HALF * s)), int(round(R.PATCH_TOP * s)),
-                                       int(round(cx + R.HALF * s)), int(round((R.PATCH_TOP + R.PATCH_H) * s)))
-        props.opacity, props.fVisible, props.fSourceClientAreaOnly = 255, True, True
-        if _dwm.DwmUpdateThumbnailProperties(self.thumb, ctypes.byref(props)) != 0:
-            self._drop()                # the game window went away; register again next time
-            self.state = "error"
-            return
+        ref_cx = 960.0                      # the tray geometry was measured on a 1920-wide frame
+
+        def source(left, top, width, height):
+            return wintypes.RECT(int(round(cx + (left - ref_cx) * s)), int(round(top * s)),
+                                 int(round(cx + (left + width - ref_cx) * s)), int(round((top + height) * s)))
+
+        pieces = ((self.thumbs[0], wintypes.RECT(0, 0, W, H),
+                   source(ref_cx - R.HALF, R.PATCH_TOP, R.SIZE, R.PATCH_H)),
+                  (self.thumbs[1], wintypes.RECT(0, H, R.TRAY_W, H + R.TRAY_H),
+                   source(R.TRAY_LEFT, R.TRAY_TOP, R.TRAY_W, R.TRAY_H)))
+        for thumb, dest, src in pieces:
+            props = _THUMB_PROPS()
+            props.dwFlags = 0x1 | 0x2 | 0x4 | 0x8 | 0x10   # dest, source, opacity, visible, client area only
+            props.rcDestination, props.rcSource = dest, src
+            props.opacity, props.fVisible, props.fSourceClientAreaOnly = 255, True, True
+            if _dwm.DwmUpdateThumbnailProperties(thumb, ctypes.byref(props)) != 0:
+                self._drop()                # the game window went away; register again next time
+                self.state = "error"
+                return
         self._park()
         self.ready = True
         self.state = "ok"
 
-    def grab(self) -> np.ndarray | None:
-        """The watched patch (BGR, reference size), or None when it cannot be read."""
+    def grab_both(self) -> tuple | None:
+        """(watched patch, chip tray), both BGR at reference size; None when unreadable."""
         if not self.ready:
             return None
-        return print_window(self.hwnd, W, H)
+        img = print_window(self.hwnd, self.WIDTH, self.HEIGHT)
+        if img is None:
+            return None
+        return img[:H, :W].copy(), img[H:H + R.TRAY_H, :R.TRAY_W].copy()
+
+    def grab(self) -> np.ndarray | None:
+        """The watched patch only."""
+        both = self.grab_both()
+        return None if both is None else both[0]
 
     def close(self) -> None:
         self._drop()

@@ -259,6 +259,55 @@ def analyze(img: np.ndarray, model: G.DigitModel) -> Reading:
     return Reading(True, color=color, note=f"unsure (best {best} at {scores[best]:.2f})")
 
 
+# ---- the player's chip tray (bottom of the betting view) ----------------------
+# Five slots, each a chip picture followed by how many of that chip the player
+# holds. Geometry at 1920x1080; the tray picture starts at (TRAY_LEFT, TRAY_TOP).
+TRAY_LEFT, TRAY_TOP, TRAY_W, TRAY_H = 690, 915, 600, 70
+TRAY_SLOT0, TRAY_PITCH = 12.0, 118.4          # left edge of the first slot, distance between slots
+TRAY_COUNT_X = (52, 106)                      # where the count sits inside a slot
+TRAY_COUNT_Y = (13, 55)
+# Value of one chip in each slot. The first three labels (1K, 5K, 25K) are
+# clearly legible in the game; the last two were read as 50K and 100K.
+CHIP_VALUES = (1_000, 5_000, 25_000, 50_000, 100_000)
+
+
+def read_tray(img: np.ndarray, model: G.DigitModel) -> tuple | None:
+    """Chip counts of the five slots from a picture of the tray, or None if unreadable.
+
+    A slot the player has no chips in is drawn faded and counts as 0; only
+    bright digits are read.
+    """
+    counts = []
+    for i in range(5):
+        left = TRAY_SLOT0 + TRAY_PITCH * i
+        x0, x1 = int(round(left + TRAY_COUNT_X[0])), int(round(left + TRAY_COUNT_X[1]))
+        box = img[TRAY_COUNT_Y[0]:TRAY_COUNT_Y[1], x0:x1]
+        mn = box.min(axis=2)
+        if int((mn > 205).sum()) < 10:
+            counts.append(0)
+            continue
+        big = cv2.resize(mn, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        white = (big > 185).astype(np.uint8) * 255
+        comps = [c for c in G.connected_glyphs(white, 36, 84) if c[1] > 2 and c[1] + c[3] < white.shape[0] - 2]
+        if not comps or len(comps) > 4:
+            return None
+        heights = [c[3] for c in comps]
+        if min(heights) / max(heights) < 0.8:
+            return None
+        value = 0
+        for comp in comps:
+            probs = model.classify(comp[4])
+            if probs is None or probs.max() < 0.7:
+                return None
+            value = value * 10 + int(probs.argmax())
+        counts.append(value)
+    return tuple(counts)
+
+
+def chips_value(counts) -> int:
+    return sum(c * v for c, v in zip(counts, CHIP_VALUES))
+
+
 def timer_present(img: np.ndarray) -> bool:
     """True when the betting countdown ("16S") is showing in the timer strip.
 

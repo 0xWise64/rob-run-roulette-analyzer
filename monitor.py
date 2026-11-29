@@ -25,6 +25,8 @@ class Monitor(threading.Thread):
       ("unreadable", None, 0, image, src)          a result showed but could not be read
       ("missed", frames)                           a round ended and nothing was read
       ("break",)                                   the game was out of view for a while
+      ("betting", on, lost)                        the betting countdown appeared / went away
+      ("tray", counts)                             chips the player holds, per slot (during betting)
       ("pathcheck", diff)                          screen and helper pictures compared
       ("error", text)
     """
@@ -49,14 +51,17 @@ class Monitor(threading.Thread):
             self.out.put(("status", s, source))
 
     def _picture(self):
-        """(patch, source) for this tick; patch is None when the game cannot be seen."""
+        """(patch, source, tray) for this tick; patch is None when the game cannot be seen.
+
+        The chip tray comes with the picture only on the background path.
+        """
         if not self.blocked.is_set() and R.game_showing():
-            return R.grab_patch(), "screen"
+            return R.grab_patch(), "screen", None
         if self.background is not None:
-            patch = self.background.grab()
-            if patch is not None:
-                return patch, "background"
-        return None, None
+            both = self.background.grab_both()
+            if both is not None:
+                return both[0], "background", both[1]
+        return None, None, None
 
     def run(self) -> None:
         model = G.DigitModel()
@@ -70,15 +75,22 @@ class Monitor(threading.Thread):
         last_result_at = -1e9
         last_error = -1e9
         last_path_check = -1e9
+        betting = None                 # the countdown is showing (None: not known yet)
+        tray_seen = None               # last tray reading, waiting to be seen twice
+        tray_sent = None               # last tray reading reported in this betting phase
+        last_tray_at = -1e9
         while not self.stopping.is_set():
             t0 = self.clock()
             try:
-                patch, source = self._picture() if self.active.is_set() else (None, None)
+                patch, source, tray = self._picture() if self.active.is_set() else (None, None, None)
                 if patch is None:
                     self._set_status("hidden" if self.active.is_set() else "paused")
                     if hidden_since is None:
                         hidden_since = t0
                     timer_seen, timer_gone_at = False, None
+                    if betting:
+                        betting = None
+                        self.out.put(("betting", False, True))     # lost sight of the round
                     self.sleep(0.3)
                     continue
                 if hidden_since is not None:
@@ -115,6 +127,26 @@ class Monitor(threading.Thread):
                     timer_seen, timer_gone_at, event_in_gap = True, None, False
                 elif timer_seen and timer_gone_at is None:
                     timer_gone_at = t0
+
+                # The betting phase and the player's chips. Chips in the tray at
+                # the start and end of betting, and at the start of the next
+                # round, tell what was staked and what came back.
+                if timer != betting:
+                    if betting is not None or timer:
+                        self.out.put(("betting", timer, False))
+                    betting = timer
+                    tray_seen = tray_sent = None
+                if timer and self.background is not None and t0 - last_tray_at >= 0.4:
+                    last_tray_at = t0
+                    if tray is None:
+                        both = self.background.grab_both()
+                        tray = None if both is None else both[1]
+                    counts = None if tray is None else R.read_tray(tray, model)
+                    if counts is not None:
+                        if counts == tray_seen and counts != tray_sent:
+                            tray_sent = counts
+                            self.out.put(("tray", counts))
+                        tray_seen = counts
                 self._set_status("diamond" if reading.present else ("betting" if timer else "watching"), source)
             except Exception as exc:  # keep watching whatever happens
                 if t0 - last_error > 5.0:

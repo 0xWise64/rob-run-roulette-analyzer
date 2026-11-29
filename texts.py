@@ -46,22 +46,36 @@ STR = {
     "of.expected": ("{w} من {t} (المتوقع {e})", "{w} of {t} (expected {e})"),
 
     # stake line (Smart Bankroll and Bet Choices)
-    "stake.min": ("الرهان: أقل مبلغ ممكن لكل اختيار. اكتب رصيدك من ▾",
-                  "Stake: the table minimum per pick. Set your bankroll in ▾"),
-    "stake.unit": ("الرهان لكل اختيار: {unit} (1% من رصيدك)",
-                   "Stake per pick: {unit} (1% of bankroll)"),
-    "stake.conf": ("الرهان على الاختيار الأخضر: {amount} ({share}% من رصيدك)",
-                   "Stake on the green pick: {amount} ({share}% of bankroll)"),
-    "stake.conf.nobank": ("الرهان على الاختيار الأخضر: حوالي {share}% من رصيدك",
-                          "Stake on the green pick: about {share}% of your bankroll"),
-    "stake.conf.small": ("الاختيار الأخضر مؤكد، لكن ابدأ بمبلغ صغير.",
-                         "The green pick is confirmed, but start small."),
+    "stake.min": ("الرهان: أصغر شيب لكل اختيار. رصيدك يُقرأ من اللعبة تلقائيًا.",
+                  "Stake: the smallest chip per pick. Your bankroll is read from the game."),
+    "stake.onechip": ("معك شيب واحد: ضعه على اختيار واحد فقط. اللون أعلى فرصة (48.6%).",
+                      "You hold one chip: put it on a single pick. Colour has the best chance (48.6%)."),
+    "stake.unit": ("الرهان لكل اختيار: {n} شيب ({amount})",
+                   "Stake per pick: {n} chip(s) ({amount})"),
+    "stake.conf.numbers": ("الإطار الأخضر: {n} شيب على كل رقم من: {numbers}",
+                           "Green pick: {n} chip(s) on each of: {numbers}"),
+    "stake.conf.many": ("الإطار الأخضر: {n} شيب على كل رقم من {m} رقمًا (القائمة في التفاصيل)",
+                        "Green pick: {n} chip(s) on each of {m} numbers (list in details)"),
+    "stake.conf.outside": ("الإطار الأخضر: {n} شيب على {pick}",
+                           "Green pick: {n} chip(s) on {pick}"),
+    "stake.conf.onechip": ("معك شيب واحد: ضعه على الاختيار الأخضر ({pick}).",
+                           "You hold one chip: put it on the green pick ({pick})."),
+    "stake.conf.nobank": ("الإطار الأخضر: راهن بحوالي {share}% من رصيدك",
+                          "Green pick: stake about {share}% of your bankroll"),
+
+    # the game's own payouts make a bet profitable
+    "rule.title": ("ميزة من قواعد الدفع في اللعبة", "An edge from the game's own payouts"),
+    "rule.line": ("اللعبة تدفع {r}× على {kind}: ربح متوقع {ev} حتى مع عجلة عادلة.",
+                  "The game pays {r}x on {kind}: expected gain {ev} even on a fair wheel."),
+    "kind.straight": ("الرقم", "a number"),
+    "kind.dozen": ("الدستة", "a dozen"),
+    "kind.even": ("رهانات 1 إلى 1", "even-money bets"),
 
     # notices
     "note.unreadable.1": ("ظهرت نتيجة ولم أستطع قراءتها.", "A result showed but could not be read."),
-    "note.unreadable.2": ("أضفها يدويًا من القائمة ▾", "Add it by hand from the ▾ menu."),
+    "note.unreadable.2": ("أضفها يدويًا من قائمة التفاصيل.", "Add it by hand from the details menu."),
     "note.missed.1": ("مرّت لفة بدون قراءة نتيجتها.", "A spin went by without its result being read."),
-    "note.missed.2": ("يمكنك إضافتها يدويًا من القائمة ▾", "You can add it by hand from the ▾ menu."),
+    "note.missed.2": ("يمكنك إضافتها يدويًا من قائمة التفاصيل.", "You can add it by hand from the details menu."),
     "note.error.1": ("خطأ في القراءة:", "Read error:"),
 
     # details: statistics
@@ -84,6 +98,18 @@ STR = {
                    "الإطار الأخضر حول اختيار معناه انحياز مؤكد إحصائيًا.",
                    "\"Confidence: low\" means the suggestion is only an estimate from few results, probably chance.\n"
                    "A green frame around a pick marks a statistically confirmed bias."),
+    "stats.betlist": ("أرقام الرهان ذي الإطار: {numbers}", "Numbers of the framed bet: {numbers}"),
+    "stats.bank": ("رصيدك المقروء من اللعبة: {amount} ({chips} شيب)", "Bankroll read from the game: {amount} ({chips} chips)"),
+    "stats.session": ("منذ التشغيل: راهنت بـ {staked} وعاد إليك {returned} ({net})",
+                      "Since start: staked {staked}, got back {returned} ({net})"),
+    "stats.pay": ("عوائد اللعبة لكل شيب: رقم {s} · دستة {d} · 1 إلى 1: {e}",
+                  "What the game returns per chip: number {s} · dozen {d} · even money {e}"),
+    "pay.seen": ("{r}× (شوهد {n})", "{r}x (seen {n} times)"),
+    "pay.assumed": ("{r}× (قياسي)", "{r}x (standard)"),
+    "stats.progress": ("البيانات: {n} لفة. نمط مسافة قوي يتأكد خلال 30 إلى 100 لفة؛ انحياز رقم أو لون يحتاج آلاف اللفات.",
+                       "Data: {n} spins. A strong distance pattern is confirmed within 30-100 spins; a number or colour bias needs thousands."),
+    "net.up": ("ربح {x}", "up {x}"),
+    "net.down": ("خسارة {x}", "down {x}"),
     "paper.up": ("ربح {x} وحدة", "up {x} units"),
     "paper.down": ("خسارة {x} وحدة", "down {x} units"),
     "paper.flat": ("بلا ربح أو خسارة", "even"),
@@ -100,6 +126,16 @@ STR = {
                    "the result landed {pockets} after the previous one: {count}"),
     "why.offset.near": ("النتيجة على بُعد حوالي {pockets} من السابقة: {count}",
                         "the result landed about {pockets} after the previous one: {count}"),
+    "why.arc": ("قوس من {k} رقمًا على العجلة حول {n} ظهر {count}",
+                "a wheel arc of {k} numbers around {n} came up {count}"),
+    "why.offset.arc": ("النتيجة ضمن قوس من {k} خانة حول مسافة {d} من السابقة: {count}",
+                       "the result landed in an arc of {k} pockets around {d} after the previous one: {count}"),
+    "why.offset2.arc": ("النتيجة ضمن قوس من {k} خانة حول مسافة {d} من النتيجة قبل السابقة: {count}",
+                        "the result landed in an arc of {k} pockets around {d} after the result before last: {count}"),
+    "why.fresh": ("أرقام لم تظهر في آخر {w} لفة ظهرت {count}",
+                  "numbers not seen in the last {w} spins came up {count}"),
+    "why.seen": ("أرقام ظهرت في آخر {w} لفة تكررت {count}",
+                 "numbers seen in the last {w} spins came up again {count}"),
 
     # details: strategy
     "strat.wheel.head": ("العجلة والقواعد (Pick the Right Wheel and Rules)", "Pick the Right Wheel and Rules"),
@@ -181,6 +217,14 @@ class Lang:
             return self("why.number", n=hyp.anchor, count=count)
         if hyp.family == "sector":
             return self("why.sector", n=hyp.anchor, count=count)
+        if hyp.family == "arc":                    # anchor is a wheel position
+            from engine import WHEEL
+            return self("why.arc", k=hyp.k, n=WHEEL[hyp.anchor], count=count)
+        if hyp.family in ("offset_arc", "offset2_arc"):
+            key = "why.offset.arc" if hyp.family == "offset_arc" else "why.offset2.arc"
+            return self(key, k=hyp.k, d=hyp.anchor, count=count)
+        if hyp.family == "recency":
+            return self("why.fresh" if hyp.key.startswith("fresh") else "why.seen", w=hyp.anchor, count=count)
         near = hyp.family == "offset_sector"
         d = hyp.anchor
         if d == 0:
