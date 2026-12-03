@@ -22,6 +22,9 @@ STR = {
     "st.diamond.background": ("ظهرت نتيجة (خلفية)", "Result (background)"),
     "count": ("لفات: {n}", "Spins: {n}"),
     "count.unread": (" · لم تُقرأ: {k}", " · unread: {k}"),
+    "record": ("الاقتراحات كسبت {w} من {b} (الصدفة {e})", "Picks won {w} of {b} (chance {e})"),
+    "record.rate": ("الاقتراحات كسبت {w} (الصدفة {e})", "Picks won {w} (chance {e})"),
+    "evidence.huge": ("أكثر من مليون", "over a million"),
     "chips": ("آخر النتائج", "Last results"),
     "lang.button": ("English", "عربي"),
 
@@ -36,6 +39,7 @@ STR = {
                "Add the missing results by hand, or fix the reading first."),
     # the suggestion: one plain pick per kind of bet, for the next spin
     "grid.title": ("اقتراح اللفة الجاية", "Suggestion for the next spin"),
+    "conf.none": ("بلا ترجيح: اختيار عشوائي", "No lean: a random pick"),
     "conf.low": ("الثقة: ضعيفة", "Confidence: low"),
     "conf.mid": ("الثقة: متوسطة", "Confidence: medium"),
     "conf.high": ("الثقة: عالية", "Confidence: high"),
@@ -48,16 +52,20 @@ STR = {
     # stake line (Smart Bankroll and Bet Choices)
     "stake.min": ("الرهان: أصغر شيب لكل اختيار. رصيدك يُقرأ من اللعبة تلقائيًا.",
                   "Stake: the smallest chip per pick. Your bankroll is read from the game."),
-    "stake.onechip": ("معك شيب واحد: ضعه على اختيار واحد فقط. اللون أعلى فرصة (48.6%).",
-                      "You hold one chip: put it on a single pick. Colour has the best chance (48.6%)."),
+    # A chip is the smallest one the player holds; its value is always given with it.
+    "stake.onechip": ("معك شيب واحد ({amount}): أي رهان يضع كل رصيدك. اللون أعلى فرصة (48.6%).",
+                      "You hold one chip ({amount}): any bet stakes it all. Colour has the best chance (48.6%)."),
+    "stake.few": ("أصغر شيب معك ({amount}) يساوي {p} من رصيدك: اختيار واحد فقط في اللفة.",
+                  "Your smallest chip ({amount}) is {p} of what you hold: one pick a spin at most."),
     "stake.unit": ("الرهان لكل اختيار: {n} شيب ({amount})",
                    "Stake per pick: {n} chip(s) ({amount})"),
-    "stake.conf.numbers": ("الإطار الأخضر: {n} شيب على كل رقم من: {numbers}",
-                           "Green pick: {n} chip(s) on each of: {numbers}"),
-    "stake.conf.many": ("الإطار الأخضر: {n} شيب على كل رقم من {m} رقمًا (القائمة في التفاصيل)",
-                        "Green pick: {n} chip(s) on each of {m} numbers (list in details)"),
-    "stake.conf.outside": ("الإطار الأخضر: {n} شيب على {pick}",
-                           "Green pick: {n} chip(s) on {pick}"),
+    "stake.conf.numbers": ("الإطار الأخضر: {n} شيب ({amount}) على كل رقم من: {numbers}",
+                           "Green pick: {n} chip(s) ({amount}) on each of: {numbers}"),
+    "stake.conf.many": ("الإطار الأخضر: {n} شيب ({amount}) على كل رقم من {m} رقمًا (القائمة في التفاصيل)",
+                        "Green pick: {n} chip(s) ({amount}) on each of {m} numbers (list in details)"),
+    "stake.conf.outside": ("الإطار الأخضر: {n} شيب ({amount}) على {pick}",
+                           "Green pick: {n} chip(s) ({amount}) on {pick}"),
+    "stake.row": ("راهن: {n} شيب ({amount}) على {pick}", "Bet: {n} chip(s) ({amount}) on {pick}"),
     "stake.conf.onechip": ("معك شيب واحد: ضعه على الاختيار الأخضر ({pick}).",
                            "You hold one chip: put it on the green pick ({pick})."),
     "stake.conf.nobank": ("الإطار الأخضر: راهن بحوالي {share}% من رصيدك",
@@ -71,12 +79,70 @@ STR = {
     "kind.dozen": ("الدستة", "a dozen"),
     "kind.even": ("رهانات 1 إلى 1", "even-money bets"),
 
+    # PRO mode: the one decision a professional would make for the coming spin
+    "pro.title": ("قرار المحترف", "The professional's call"),
+    "pro.tag.none": ("الدليل: لا يوجد", "Evidence: none"),
+    "pro.tag.watch": ("الدليل: غير مؤكد", "Evidence: not confirmed"),
+    "pro.tag.sure": ("الدليل: مؤكد", "Evidence: confirmed"),
+    "pro.tag.rule": ("ميزة من قواعد الدفع", "Edge from the payouts"),
+    "pro.skip": ("لا تراهن هذه اللفة", "Skip this spin"),
+    "pro.skip.1": ("لا دليل على انحياز حتى الآن (اللفات: {n}).", "No evidence of a bias so far (spins: {n})."),
+    "pro.skip.2": ("قوة أقوى إشارة: {e} (التأكيد يحتاج 100). أي رهان الآن يخسر {edge} في المتوسط.",
+                   "Strongest lead: {e} (confirming needs 100). Any bet now loses {edge} on average."),
+    "pro.wait": ("انتظر: إشارة لم تتأكد بعد", "Wait: a signal, not confirmed yet"),
+    "pro.wait.1": ("{what} كسب {count}: تحت المراقبة.", "{what} won {count}: being watched."),
+    "pro.wait.2": ("لا رهان قبل التأكيد؛ قد تكون مجرد صدفة.",
+                   "No bet before it is confirmed; it may still be chance."),
+    "pro.hold": ("انتظر هذه اللفة", "Sit this spin out"),
+    "pro.hold.1": ("يوجد نمط مؤكد يعتمد على النتيجة السابقة، وهي لم تُسجَّل.",
+                   "A confirmed pattern needs the previous result, and that was not recorded."),
+    "pro.hold.2": ("يعود قرار الرهان بعد تسجيل النتيجة القادمة.",
+                   "The betting call returns once the next result is recorded."),
+    "pro.pattern": ("نمط في الأرقام", "A numbers pattern"),
+    "pro.number": ("الرقم {n}", "number {n}"),
+    "pro.bet.chips": ("راهن: {n} شيب على {pick}", "Bet: {n} chip(s) on {pick}"),
+    "pro.bet.onechip": ("راهن: شيبك الوحيد على {pick}", "Bet: your one chip on {pick}"),
+    "pro.bet.share": ("راهن: حوالي {share}% من رصيدك على {pick}", "Bet: about {share}% of your bankroll on {pick}"),
+    "pro.bet.each": ("راهن: {n} شيب على كل رقم من القائمة ({m})", "Bet: {n} chip(s) on each listed number ({m})"),
+    "pro.bet.share.each": ("راهن: حوالي {share}% من رصيدك على أرقام القائمة ({m})",
+                           "Bet: about {share}% of your bankroll over the listed numbers ({m})"),
+    "pro.bet.1": ("{what} كسب {count}. الربح المتوقع {ev} على الأقل.",
+                  "{what} won {count}. Expected gain: at least {ev}."),
+    "pro.bet.1.est": ("{what} كسب {count}. الربح المتوقع حوالي {ev}.",
+                      "{what} won {count}. Expected gain: about {ev}."),
+    "pro.size": ("حجم الرهان: {share}% من الرصيد (نصف كيلي، بحد أقصى 10%).",
+                 "Stake size: {share}% of the bankroll (half Kelly, capped at 10%)."),
+    "pro.numbers": ("الأرقام: {numbers}", "Numbers: {numbers}"),
+    "pro.numbers.details": ("قائمة الأرقام في التفاصيل (سطر أرقام الرهان).",
+                            "The numbers are listed in the details (bet numbers line)."),
+    "pro.bank": ("الرصيد: {amount} · إجمالي الرهان: {staked} شيب ({total}).",
+                 "Bankroll: {amount} · total stake: {staked} chip(s) ({total})."),
+    "pro.nobank": ("الرصيد يُقرأ من اللعبة وقت الرهان، أو اكتبه في التفاصيل.",
+                   "Your bankroll is read from the game during betting, or type it in the details."),
+    "pro.over": ("تنبيه: أصغر رهان ممكن ({total}) أكبر من الحجم الآمن لرصيد {amount}.",
+                 "Caution: your smallest possible bet ({total}) is too big for a bankroll of {amount}."),
+    "pro.allin": ("تنبيه: هذا كل رصيدك، وخسارته واردة حتى مع أفضلية مؤكدة.",
+                  "Caution: this is your whole bankroll, and it can be lost even with a confirmed edge."),
+    "pro.broke": ("لا يوجد شيب معك الآن.", "You hold no chips right now."),
+    "pro.stop.loss": ("خسرت {x} ({p}) في هذه الجلسة: توقف الآن ولا تطارد الخسارة.",
+                      "Down {x} ({p}) this session: stop now and do not chase the loss."),
+    "pro.stop.win": ("ربحت {x} ({p}) في هذه الجلسة: احتفظ بالربح وتوقف.",
+                     "Up {x} ({p}) this session: keep the win and stop."),
+    "pro.fun": ("للتسلية فقط: أصغر شيب على {pick}، ولا تضاعف بعد الخسارة.",
+                "For fun only: the smallest chip on {pick}, and never double after a loss."),
+    "pro.fun.one": ("معك شيب واحد ({amount}): أي رهان للتسلية يضع كل رصيدك.",
+                    "You hold one chip ({amount}): a bet for fun would stake all you have."),
+
     # notices
     "note.unreadable.1": ("ظهرت نتيجة ولم أستطع قراءتها.", "A result showed but could not be read."),
     "note.unreadable.2": ("أضفها يدويًا من قائمة التفاصيل.", "Add it by hand from the details menu."),
     "note.missed.1": ("مرّت لفة بدون قراءة نتيجتها.", "A spin went by without its result being read."),
     "note.missed.2": ("يمكنك إضافتها يدويًا من قائمة التفاصيل.", "You can add it by hand from the details menu."),
     "note.error.1": ("خطأ في القراءة:", "Read error:"),
+    "note.session.1": ("جلسة جديدة: حساب مكسبك وخسارتك يبدأ من الآن.",
+                       "New session: your wins and losses count from now."),
+    "note.session.2": ("التحليل يحتفظ بكل اللفات المسجلة: كثرتها هي ما يكشف أي نمط.",
+                       "The analysis keeps every recorded spin: only many spins can reveal a pattern."),
 
     # details: statistics
     "stats.colors": ("أحمر {r} · أسود {b} · صفر {z}   (المتوقع 48.6% · 48.6% · 2.7%)",
@@ -90,18 +156,29 @@ STR = {
     "stats.why": ("سبب اقتراح الأرقام: {reason}.", "Why these numbers: {reason}."),
     "stats.paper": ("لو لُعب كل اختيار بوحدة كل لفة: الخارجية كسبت {ow} من {ob} ({onet}) · الأرقام {nw} من {nb} ({nnet})",
                     "Had every pick been played at 1 unit a spin: outside won {ow} of {ob} ({onet}) · numbers {nw} of {nb} ({nnet})"),
-    "stats.how": ("الأرقام الثلاثة هي الأعلى تقديرًا للفة القادمة (من تكرار كل رقم ومن المسافة المعتادة بين النتائج).\n"
+    "stats.how": ("الأرقام الثلاثة هي الأعلى تقديرًا للفة القادمة، والتقدير له ثلاثة مكوّنات: تكرار كل رقم، المسافة المعتادة بين النتائج، ومدة غياب الرقم.\n"
                   "باقي الخانات هي ما يجمع هذه الأرقام: كلها في الدستة المقترحة، وأغلبها بنفس اللون والنوع.",
-                  "The three numbers are rated most likely next (by how often each came up and the usual distance between results).\n"
+                  "The numbers shown rate highest on three ingredients: how often each came up, the usual distance between results, and how long since each was last seen.\n"
                   "The other boxes are what those numbers share: all are in the suggested dozen, most have that colour and parity."),
-    "stats.conf": ("«الثقة: ضعيفة» معناها أن الاقتراح مجرد تقدير من نتائج قليلة، وغالبًا صدفة.\n"
-                   "الإطار الأخضر حول اختيار معناه انحياز مؤكد إحصائيًا.",
-                   "\"Confidence: low\" means the suggestion is only an estimate from few results, probably chance.\n"
-                   "A green frame around a pick marks a statistically confirmed bias."),
-    "stats.betlist": ("أرقام الرهان ذي الإطار: {numbers}", "Numbers of the framed bet: {numbers}"),
-    "stats.bank": ("رصيدك المقروء من اللعبة: {amount} ({chips} شيب)", "Bankroll read from the game: {amount} ({chips} chips)"),
-    "stats.session": ("منذ التشغيل: راهنت بـ {staked} وعاد إليك {returned} ({net})",
-                      "Since start: staked {staked}, got back {returned} ({net})"),
+    "stats.lean": ("وزن كل مكوّن الآن (صفر = النتائج لا تختلف عن الصدفة): التكرار {f} · المسافة {d} · مدة الغياب {g}",
+                   "Weight of each ingredient now (zero = the results look like chance): frequency {f} · distance {d} · time since last seen {g}"),
+    "stats.lean.none": ("لا شيء يرجّح أي رقم الآن، فالاقتراح المعروض اختيار عشوائي.",
+                        "Nothing favours any number right now, so the suggestion shown is a random pick."),
+    "stats.lead": ("أقوى مرشح حتى الآن: {reason}. قوة الدليل {e}، والتأكيد يحتاج 100.",
+                   "Strongest lead so far: {reason}. Evidence {e}; confirming needs 100."),
+    "why.outside": ("{bet} كسب {count}", "{bet} won {count}"),
+    "stats.conf": ("«بلا ترجيح» معناها أن النتائج لا تختلف عن الصدفة. «الثقة: ضعيفة» معناها ميل بسيط في النتائج، وغالبًا صدفة.\n"
+                   "الإطار الأخضر حول اختيار معناه انحياز مؤكد إحصائيًا، وهو الوحيد الذي يستحق الرهان.",
+                   "\"No lean\" means the results look like chance. \"Confidence: low\" means a slight lean in the results, probably chance.\n"
+                   "A green frame around a pick marks a statistically confirmed bias: the only thing worth a bet."),
+    "stats.betlist": ("أرقام الرهان: {numbers}", "Bet numbers: {numbers}"),
+    "stats.pro": ("قرارات المحترف (اللفات: {n}): راهن {b} مرة وكسب {w} ({net}).",
+                  "The professional's calls (spins: {n}): bet {b} times, won {w} ({net})."),
+    "stats.pro.none": ("قرارات المحترف (اللفات: {n}): لم يراهن ولا مرة، لعدم وجود دليل كافٍ.",
+                       "The professional's calls (spins: {n}): no bet at all, for lack of evidence."),
+    "stats.bank": ("رصيدك المقروء من اللعبة: {amount} ({chips} شيب)", "Bankroll read from the game: {amount} ({chips} chip(s))"),
+    "stats.session": ("في هذه الجلسة: راهنت بـ {staked} وعاد إليك {returned} ({net})",
+                      "This session: staked {staked}, got back {returned} ({net})"),
     "stats.pay": ("عوائد اللعبة لكل شيب: رقم {s} · دستة {d} · 1 إلى 1: {e}",
                   "What the game returns per chip: number {s} · dozen {d} · even money {e}"),
     "pay.seen": ("{r}× (شوهد {n})", "{r}x (seen {n} times)"),
@@ -157,11 +234,47 @@ STR = {
     # details: controls
     "pad.label": ("إضافة نتيجة يدويًا:", "Add a result by hand:"),
     "btn.undo": ("تراجع عن آخر نتيجة", "Undo last result"),
-    "btn.new": ("جلسة جديدة (عجلة أخرى)", "New session (another wheel)"),
-    "new.title": ("جلسة جديدة", "New session"),
-    "new.body": ("سيبدأ التحليل من الصفر. النتائج الحالية تُحفظ في ملف أرشيف ولا تُحذف.\n\nهل تريد المتابعة؟",
-                 "The analysis will start from zero. Current results are kept in an archive file, not deleted.\n\nContinue?"),
+    "btn.new": ("جلسة جديدة (التحليل محفوظ)", "New session (analysis kept)"),
 }
+
+# Tk was seen to draw a long line (about 200 bytes of UTF-8 and up) in pieces
+# placed left to right, so the end of a long right-to-left sentence landed
+# before its start. Arabic lines are kept under this many bytes, direction
+# marks included.
+MAX_RUN = 180
+
+
+def _split(line: str, limit: int = MAX_RUN - 6) -> list[str]:
+    """Break a line at spaces so that no piece is longer than limit bytes of UTF-8.
+
+    The pieces come out about equally long (no last word left on its own).
+    A space inside an embedded token (LRE ... PDF, e.g. "1st 12") is never a
+    break point: the token must stay on one line with its marks.
+    """
+    size = len(line.encode("utf-8"))
+    if size <= limit:
+        return [line]
+    pieces = -(-size // limit)
+    target = size / pieces                      # the length each piece would have if all were equal
+    depth = offset = 0
+    cut = None                                  # (how far from ideal, index of the space)
+    for i, ch in enumerate(line):
+        if ch in (LRE, RLE):
+            depth += 1
+        elif ch == PDF:
+            depth -= 1
+        elif ch == " " and depth == 0 and 0 < offset <= limit and size - offset - 1 <= limit * (pieces - 1):
+            # the end of a sentence or of a list item is a better place than the middle of a phrase
+            cost = abs(offset - target) - (target / 3 if line[i - 1] in ".،؛·" else 0)
+            if cut is None or cost <= cut[0]:
+                cut = (cost, i)
+        offset += len(ch.encode("utf-8"))
+        if offset > limit and cut is not None:
+            break
+    if cut is None:
+        return [line]
+    return [line[:cut[1]]] + _split(line[cut[1] + 1:], limit)
+
 
 _SIMPLE = {"odd": "Odd", "even": "Even", "low": "1-18", "high": "19-36",
            "dozen1": "1st 12", "dozen2": "2nd 12", "dozen3": "3rd 12"}
@@ -184,11 +297,19 @@ class Lang:
         text = STR[key][self._i]
         return text.format(**kw) if kw else text
 
-    def para(self, text: str) -> str:
-        """Text ready for a Tk widget (direction marks on every Arabic line)."""
+    def para(self, text: str, wrap: bool = False) -> str:
+        """Text ready for a Tk widget (direction marks on every Arabic line).
+
+        wrap: also break long Arabic lines at a space (see MAX_RUN). Use it
+        for free-flowing text; a line drawn at a fixed place must be short
+        enough as written.
+        """
         if not self.rtl:
             return text
-        return "\n".join(RLE + line + PDF if line else line for line in text.split("\n"))
+        lines = []
+        for line in text.split("\n"):
+            lines += _split(line) if wrap else [line]
+        return "\n".join(RLE + line + PDF if line else line for line in lines)
 
     def tok(self, s) -> str:
         """A Latin or numeric token that must stay in one piece inside Arabic text.

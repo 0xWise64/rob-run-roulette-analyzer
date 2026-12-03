@@ -5,7 +5,9 @@ Run:  python app.py        (or double-click run.bat)
 It reads each spin's result from the game's result diamond (also while the
 game is behind other windows), keeps the history in history.csv and shows the
 bets the data leans to - outside bets and numbers - together with how far
-that lean can be trusted and how much to stake.
+that lean can be trusted and how much to stake. The PRO button swaps that
+for one decision per spin, made the way a professional would: skip, wait
+or bet.
 
 The bar is shown only while the game (or the bar itself) is the active
 window; it keeps watching while hidden.
@@ -24,7 +26,7 @@ import tkinter as tk
 import webbrowser
 from ctypes import wintypes
 from datetime import datetime
-from tkinter import messagebox
+from tkinter import font as tkfont
 
 import cv2
 
@@ -54,8 +56,11 @@ F_LINK = ("Segoe UI", -12, "underline")
 CREDIT_TEXT = "Developed by @0xWise"
 CREDIT_URL = "https://x.com/0xWise"
 F_CHIP = ("Segoe UI", -14, "bold")
+F_CALL = ("Segoe UI", -18, "bold")     # the professional's call
 N_CHIPS = 6
 BOX_W, BOX_H = 500, 108         # the suggestion box inside the bar
+CTL_W = 224                     # the block of buttons and status
+DETAILS_W = BOX_W + 20 + N_CHIPS * 36 + 2 + 8 + CTL_W + 16 - 24    # text width of the details: the bar less a margin
 CELL = "#262a33"                # background of a pick
 TIMED = ("auto", "recovered")   # result sources whose timestamp is the moment of the spin
 
@@ -63,6 +68,9 @@ TIMED = ("auto", "recovered")   # result sources whose timestamp is the moment o
 LEVEL_EDGE = {E.NO_EVIDENCE: BORDER, E.WEAK: BORDER, E.WATCH: AMBER, E.CONFIRMED: GOOD}
 CONFIDENCE = {E.NO_EVIDENCE: ("conf.low", MUTED), E.WEAK: ("conf.low", MUTED),
               E.WATCH: ("conf.mid", AMBER), E.CONFIRMED: ("conf.high", GOOD)}
+# Below this weight on every ingredient of the rating (see engine.lean) the
+# results look like chance, and the picks are said to be a random choice.
+LEAN_MIN = 0.02
 # The outside picks, in the order they are shown: caption, bets, pick labels.
 OUTSIDE_PICKS = (
     (None, ("red", "black"), None),                                  # caption and labels are translated
@@ -72,6 +80,11 @@ OUTSIDE_PICKS = (
 )
 CELL_WIDTHS = (70, 82, 96, 104)
 STATUS_COLOR = {"paused": MUTED, "hidden": AMBER}
+# PRO mode. Session limits are shares of the bankroll brought to the table.
+STOP_LOSS, STOP_WIN = 0.20, 0.30
+PRO_LIST_MAX = 15               # the longest list of numbers that fits on one line of the call
+PRO_LIGHT = {"skip": WARN, "wait": AMBER, "hold": AMBER, "bet": GOOD}
+PRO_HEAD = {"skip": TEXT, "wait": AMBER, "hold": AMBER, "bet": GOOD}
 
 _user32 = ctypes.windll.user32
 _user32.GetForegroundWindow.restype = wintypes.HWND
@@ -94,20 +107,48 @@ def money(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
+def strength(e: float, huge: str = "") -> str:
+    """An evidence value as shown to the player: 10 puts a bet on watch, 100 confirms it.
+
+    huge is what to say instead of a figure of seven digits or more.
+    """
+    if e >= 1e6 and huge:
+        return huge
+    if e >= 10:
+        return f"{e:,.0f}"
+    return f"{e:.1f}" if e >= 1 else f"{e:.2f}"
+
+
+def kelly_percent(edge: float, odds: float) -> int:
+    """Half of the Kelly fraction as a percentage of the bankroll, capped at 10%.
+
+    edge is the expected gain per unit staked, odds what a win pays on top of
+    the stake. 0 when there is no edge.
+    """
+    if edge <= 0 or odds <= 0:
+        return 0
+    return max(1, min(10, round(50 * edge / odds)))
+
+
 def stake_percent(s: E.Signal, pay: E.Payouts = E.STANDARD) -> int:
     """Stake for a confirmed bet, as a percentage of the bankroll.
 
-    Half of the Kelly fraction, computed from the conservative (lower-bound)
-    win rate and capped at 10%. 0 when that lower bound is not yet profitable.
+    Half Kelly from the conservative (lower-bound) win rate, capped at 10%.
+    0 when that lower bound is not yet profitable.
     """
-    odds = s.hyp.total_return(pay, s.k) - 1.0
-    if odds <= 0:
-        return 0
-    kelly = s.ev_low / odds
-    return 0 if kelly <= 0 else max(1, min(10, round(50 * kelly)))
+    return kelly_percent(s.ev_low, s.hyp.total_return(pay, s.k) - 1.0)
 
 
-CHIP_VALUE = R.CHIP_VALUES[0]          # the smallest chip: the least that can be staked on a pick
+CHIP_VALUE = R.CHIP_VALUES[0]          # the game's smallest chip
+FEW_CHIPS = 20                         # a bankroll worth fewer chips than this: one chip is over 5% of it
+RESUME_WITHIN = 6.0                    # seconds: a countdown back this soon, with no spin, never really ended
+SESSION_KEEP = 30 * 60                 # seconds: a bar reopened within this carries on with the same session
+
+
+def no_tally() -> list:
+    """Empty tallies: outside picks played, won, net units; number picks played, won, net units;
+    spins the professional judged, bets called, bets won, net units."""
+    return [0, 0, 0.0, 0, 0, 0.0, 0, 0, 0, 0.0]
 
 
 class App:
@@ -132,16 +173,24 @@ class App:
         self.cfg = self._load_config()
         self.lang = Lang(self.cfg.get("lang", "ar"))
         self.bankroll = self._as_int(self.cfg.get("bankroll"))
-        paper = self.cfg.get("picks2")              # tallies for the current way of picking
-        # [outside picks played, won, net units, number picks played, won, net units]
-        self.paper = list(paper) if isinstance(paper, list) and len(paper) == 6 else [0, 0, 0.0, 0, 0, 0.0]
+        self.pro = bool(self.cfg.get("pro", False))  # show the professional's call instead of the pick grid
+        self.paper = no_tally()                     # how the picks and the professional's calls did
+        paper = self.cfg.get("picks4")              # tallies for the current way of picking
+        if isinstance(paper, list) and len(paper) == len(self.paper):
+            self.paper = list(paper)
+        self._lean = (0.0, 0.0, 0.0)                # how far each ingredient of the rating is trusted now
+        self._top = None                            # the strongest candidate, whatever its level
         self._num_lead = None                       # what the suggested numbers are based on
         self._bet_numbers: list = []                # every number of a bet with real evidence, best first
+        self._stake_numbers: list = []              # the numbers the stake of the coming spin goes on
         # The player's chips, read from the game's tray during betting.
         self.bank_auto: int | None = None           # chips held at the start of the current betting phase
+        self.tray: tuple | None = None              # the same chips, counted per kind of chip
         self._phase_first = self._phase_last = None
-        self._round = None                          # the round being played: stake, chips left, result
-        self.session = [0, 0]                       # staked, returned (this run)
+        self._round = None                          # the round being played: stake, chips before and left, result
+        self.session = [0, 0]                       # staked, returned, in this session
+        if self.persist:                            # closing and reopening the bar does not end a session
+            self.session = self._kept_session(self.cfg, datetime.now())
         # What the game was seen to pay: total returned per chip, by kind of bet.
         obs = self.cfg.get("payouts_seen")
         self.observed = {k: [float(x) for x in (obs or {}).get(k, [])][-20:] for k in ("straight", "dozen", "even")}
@@ -158,7 +207,9 @@ class App:
             except OSError:
                 pass
             self._log(f"start: {len(self.analyzer.results)} results loaded, "
-                      f"{sum(self.analyzer.offset_counts())} consecutive pairs")
+                      f"{sum(self.analyzer.offset_counts())} consecutive pairs"
+                      + (f"; session carried on: staked {self.session[0]}, returned {self.session[1]}"
+                         if self.session[0] else ""))
         self.monitor = Monitor(self.events)
         self._build_ui()
         self.refresh()
@@ -196,14 +247,33 @@ class App:
         except Exception:
             return {}
 
+    @staticmethod
+    def _kept_session(cfg: dict, now: datetime) -> list:
+        """What was staked and returned in the session the bar was last closed in, if it is still going.
+
+        The bar saves these with the time, after every result. A bar started
+        again within SESSION_KEEP seconds carries on with them, so that a
+        restart does not hide a loss limit that was reached; after a longer
+        break a new session starts from zero.
+        """
+        saved = cfg.get("session")
+        try:
+            age = (now - datetime.fromisoformat(cfg.get("session_at"))).total_seconds()
+            if 0 <= age < SESSION_KEEP and len(saved) == 2 and all(type(x) is int and x >= 0 for x in saved):
+                return list(saved)
+        except (TypeError, ValueError):
+            pass
+        return [0, 0]
+
     def _save_config(self) -> None:
         if not self.persist:
             return
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
                 json.dump({"x": self.root.winfo_x(), "y": self.root.winfo_y(), "lang": self.lang.code,
-                           "bankroll": self.bankroll, "picks2": self.paper,
-                           "payouts_seen": self.observed}, f)
+                           "bankroll": self.bankroll, "pro": self.pro, "picks4": self.paper,
+                           "payouts_seen": self.observed, "session": self.session,
+                           "session_at": datetime.now().isoformat(timespec="seconds")}, f)
         except Exception:
             pass
 
@@ -211,6 +281,23 @@ class App:
     def bank(self) -> int:
         """The bankroll to size stakes from: read from the game if possible, else what was typed."""
         return self.bank_auto if self.bank_auto is not None else self.bankroll
+
+    def _chips(self) -> tuple[int, int, int, int]:
+        """The chips stakes are counted in: (value of one, how many of them are held,
+        what the whole bankroll is worth in them, how many chips of any kind are held).
+
+        A stake is made of whole chips, so the least that can be staked is the
+        smallest chip the player holds: with a single 50K chip that is 50,000
+        or nothing. While the tray is not being read (a typed bankroll) the
+        game's smallest chip is assumed.
+        """
+        bank = self.bank()
+        tray = self.tray
+        if self.bank_auto and tray is not None and R.chips_value(tray) == self.bank_auto:
+            unit, have = next((v, c) for c, v in zip(tray, R.CHIP_VALUES) if c > 0)
+            return unit, have, bank // unit, sum(tray)
+        worth = bank // CHIP_VALUE if bank else 0
+        return CHIP_VALUE, worth, worth, worth
 
     def _update_payouts(self) -> None:
         """Use a payout that differs from the standard table only once it was seen twice, consistently."""
@@ -241,7 +328,7 @@ class App:
             if kind:
                 self.observed[kind] = (self.observed[kind] + [round(ratio, 3)])[-20:]
                 self._update_payouts()
-                self._save_config()
+        self._save_config()
 
     def _load_history(self) -> None:
         if not os.path.exists(HISTORY):
@@ -395,22 +482,26 @@ class App:
             self.refresh()
 
     def new_session(self) -> None:
-        if not self.analyzer.results:
-            return
-        L = self.lang
-        if not messagebox.askyesno(L("new.title"), L.para(L("new.body")), parent=self.root):
-            return
-        if self.persist and os.path.exists(HISTORY):
-            os.replace(HISTORY, os.path.join(HERE, f"history-{datetime.now():%Y%m%d-%H%M%S}.csv"))
-        self.analyzer.clear()
-        self.meta.clear()
+        """Start counting the player's own wins and losses afresh.
+
+        Only the session's accounting restarts (and with it the stop-loss and
+        stop-win limits). The recorded results stay: they are what the
+        analysis is made of, the wheel is the same from one session to the
+        next, and a pattern can only show in many spins. To start the
+        analysis itself from zero, close the bar and move history.csv away.
+        """
+        self.session = [0, 0]
         self.missed = 0
-        self.gap_pending = False
-        self.notice = None
-        self.paper = [0, 0, 0.0, 0, 0, 0.0]
-        self._paper_log.clear()
+        self._log(f"new session: accounting restarted, {len(self.analyzer.results)} results kept")
         self._save_config()
+        self.notice = ("session", "")
         self.refresh()
+        self.root.after(6000, self._end_session_notice)
+
+    def _end_session_notice(self) -> None:
+        if self.notice is not None and self.notice[0] == "session":
+            self.notice = None
+            self.refresh()
 
     def manual_add(self, n: int) -> None:
         if self.gap_pending and self.missed:
@@ -423,11 +514,19 @@ class App:
 
     # ---- how the suggestions would have done ---------------------------
     def _score(self, n: int, offer: dict | None) -> None:
-        """Book result n against the picks shown before it (1 unit on each pick)."""
-        delta = [0, 0, 0.0, 0, 0, 0.0]
+        """Book result n against what was shown before it.
+
+        One unit on each pick of the grid, and one unit on the professional's
+        bet on the spins where the professional called a bet at all.
+        """
+        delta = no_tally()
         bets = [(0, bet) for bet in (offer.get("out") or [])] if offer else []
         if offer and offer.get("num"):
             bets.append((3, offer["num"]))
+        if offer and "pro" in offer:
+            delta[6] += 1                           # a spin the professional judged
+            if offer["pro"]:
+                bets.append((7, offer["pro"]))
         for base, (members, returned) in bets:      # returned: total paid per unit when it wins
             win = n in members
             delta[base] += 1
@@ -465,12 +564,22 @@ class App:
         if kind == "betting":
             # Chips held at the start and at the end of betting give the stake.
             if ev[1]:
-                self._phase_first = self._phase_last = None
+                rnd = self._round
+                if (rnd is not None and rnd["result"] is None and not rnd["spun"]
+                        and time.monotonic() - rnd["ended"] < RESUME_WITHIN):
+                    # Back within seconds and no spin in between: the countdown only dropped
+                    # out of sight for a moment, and the chips put down are still on the table.
+                    self._phase_first, self._phase_last = rnd["first"], rnd["left"]
+                    self._round = None
+                    self._log("betting phase resumed (the countdown was out of sight for a moment)")
+                else:
+                    self._phase_first = self._phase_last = None
             elif ev[2] or self._phase_first is None or self._phase_last is None:
                 self._round = None                       # the round was not watched to its end
             else:
-                self._round = {"stake": self._phase_first - self._phase_last,
-                               "left": self._phase_last, "result": None}
+                self._round = {"stake": self._phase_first - self._phase_last, "first": self._phase_first,
+                               "left": self._phase_last, "result": None, "spun": False,
+                               "ended": time.monotonic()}
             return False
         if kind == "tray":
             value = R.chips_value(ev[1])
@@ -478,13 +587,16 @@ class App:
             if self._phase_first is None:               # first look of this betting phase
                 self._phase_first = value
                 self._settle(value)
-                changed = value != self.bank_auto
-                self.bank_auto = value
+                changed = value != self.bank_auto or tuple(ev[1]) != self.tray
+                self.bank_auto, self.tray = value, tuple(ev[1])
                 self._log(f"chips at start of betting: {ev[1]} = {value}")
             self._phase_last = value
             return changed
-        if kind in ("result", "correct") and self._round is not None:
-            self._round["result"] = ev[1]
+        if self._round is not None:
+            if kind in ("result", "correct"):
+                self._round["result"] = ev[1]
+            elif kind in ("unreadable", "missed"):       # a spin went by, though its result is not known
+                self._round["spun"] = True
         if kind in ("result", "correct"):
             self._log(f"{kind} {ev[1]} conf={ev[2]:.3f} via {ev[4] if len(ev) > 4 else '?'}")
         elif kind == "missed":
@@ -616,6 +728,7 @@ class App:
         root.configure(bg=BORDER)
         root.geometry(f"+{self._as_int(self.cfg.get('x', 10))}+{self._as_int(self.cfg.get('y', 6))}")
         self.bank_var = tk.StringVar(value=money(self.bankroll) if self.bankroll else "")
+        self._small_font = tkfont.Font(root=root, font=F_SMALL)
         self.outer = None
         self._build_contents()
         root.update_idletasks()
@@ -640,7 +753,7 @@ class App:
         self.chips.pack(side=L.near, padx=4)
 
         # buttons and status, on the far side
-        ctl = tk.Frame(bar, bg=BG, width=176, height=BOX_H)
+        ctl = tk.Frame(bar, bg=BG, width=CTL_W, height=BOX_H)
         ctl.pack(side=L.far, padx=8, pady=4)
         ctl.pack_propagate(False)
         btns = tk.Frame(ctl, bg=BG)
@@ -651,10 +764,17 @@ class App:
         self.pause_btn = self._button(btns, "▶" if self.paused else "⏸", self.toggle_pause)
         self.pause_btn.pack(side=L.far)
         self._button(btns, L("lang.button"), self.switch_language, wide=True).pack(side=L.far, padx=4)
+        # PRO: the professional's call instead of the pick grid (lit while on)
+        self.pro_btn = self._button(btns, "PRO", self.toggle_pro, wide=True)
+        self.pro_btn.pack(side=L.far)
+        self._light_pro_button()
         self.status = tk.Label(ctl, bg=BG, fg=MUTED, font=F_SMALL, anchor=L.far_anchor, text="…")
         self.status.pack(fill="x", pady=(6, 0))
         self.count = tk.Label(ctl, bg=BG, fg=MUTED, font=F_SMALL, anchor=L.far_anchor)
         self.count.pack(fill="x")
+        # how the picks shown so far really did, next to what chance alone gives
+        self.record = tk.Label(ctl, bg=BG, fg=MUTED, font=F_SMALL, anchor=L.far_anchor)
+        self.record.pack(fill="x")
         # credit line: opens the author's page when clicked
         credit = tk.Label(ctl, bg=BG, fg=MUTED, font=F_SMALL, anchor=L.far_anchor, cursor="hand2",
                           text=CREDIT_TEXT)
@@ -667,7 +787,9 @@ class App:
         d = self.details = tk.Frame(outer, bg=PANEL)
 
         def text_label(parent, font=F_BODY, fg=TEXT):
-            return tk.Label(parent, bg=PANEL, fg=fg, font=font, anchor=L.anchor, justify=L.justify)
+            # wrapped at the width of the bar, so a long line never widens the window
+            return tk.Label(parent, bg=PANEL, fg=fg, font=font, anchor=L.anchor, justify=L.justify,
+                            wraplength=DETAILS_W)
 
         self.stats = text_label(d)
         self.stats.pack(fill="x", padx=10, pady=(8, 6))
@@ -706,7 +828,7 @@ class App:
         if self.expanded:
             d.pack(fill="x")
 
-        for w in (bar, self.sugg, self.chips, ctl, self.status, self.count):
+        for w in (bar, self.sugg, self.chips, ctl, self.status, self.count, self.record):
             w.bind("<ButtonPress-1>", self._drag_start)
             w.bind("<B1-Motion>", self._drag_move)
             w.bind("<ButtonRelease-1>", self._drag_end)
@@ -743,6 +865,17 @@ class App:
         else:
             self.monitor.active.set()
         self.pause_btn.config(text="▶" if self.paused else "⏸")
+
+    def _light_pro_button(self) -> None:
+        on = self.pro
+        self.pro_btn.config(bg=AMBER if on else BORDER, fg=BG if on else TEXT,
+                            activebackground=AMBER if on else "#4a5060", activeforeground=BG if on else TEXT)
+
+    def toggle_pro(self) -> None:
+        self.pro = not self.pro
+        self._light_pro_button()
+        self.refresh()
+        self._save_config()
 
     def switch_language(self) -> None:
         self.lang = Lang("en" if self.lang.rtl else "ar")
@@ -786,38 +919,210 @@ class App:
         self.root.destroy()
 
     # ---- what the player sees ----------------------------------------
-    def stake_line(self, level: int, best: E.Signal | None, pick: str = "", bet_numbers=()) -> str:
+    def stake_line(self, level: int, best: E.Signal | None, pick: str = "", bet_numbers=(),
+                   boxed: bool = True) -> str:
         """How much to stake, in chips: Smart Bankroll rules sized from the chips the player holds.
 
         Without evidence: one small unit per pick (1% of the bankroll, never
-        less than one chip). With a confirmed bet: half Kelly from the
+        less than one chip), and a plain warning when one chip is a large part
+        of what the player holds. With a confirmed bet: half Kelly from the
         conservative edge, capped at 10%, spread over the bet's best numbers.
+        Chips are the smallest ones the player holds (see _chips).
+        boxed is False for a confirmed bet that has no box on the grid (one of
+        the "2 to 1" rows): the line then names the bet itself.
         """
         L, bank = self.lang, self.bank()
-        chips = bank // CHIP_VALUE if bank else 0
+        unit, have, chips, _held = self._chips()
         if level < E.CONFIRMED:
-            if not bank:
+            if chips < 1:                           # no bankroll known, or one below the smallest chip
                 return L("stake.min")
-            if chips <= 1:
-                return L("stake.onechip")
-            unit = max(1, round(chips / 100))
-            return L("stake.unit", n=unit, amount=L.tok(money(unit * CHIP_VALUE)))
-        share = stake_percent(best, self.pay) if best is not None else 0
-        if best is not None and best.hyp.family == "outside":
-            if chips <= 1:
-                return L("stake.conf.onechip", pick=pick) if bank else L("stake.conf.nobank", share=max(share, 1))
-            return L("stake.conf.outside", n=max(1, chips * max(share, 1) // 100), pick=pick)
-        if not bank:
-            return L("stake.conf.nobank", share=max(share, 1))
-        total = max(1, chips * max(share, 1) // 100)            # chips to put down this spin
+            if chips == 1:
+                return L("stake.onechip", amount=L.tok(money(unit)))
+            if chips < FEW_CHIPS:
+                return L("stake.few", amount=L.tok(money(unit)), p=pct(unit / bank, 0))
+            n = max(1, min(have, round(chips / 100)))
+            return L("stake.unit", n=n, amount=L.tok(money(n * unit)))
+        outside = best is not None and best.hyp.family == "outside"
+        plan = self._plan(stake_percent(best, self.pay) if best is not None else 0, outside, bet_numbers)
+        each = L.tok(money(plan["each"] * unit))                # what the chips on one spot come to
+        if outside and not boxed:
+            key = {"share": "pro.bet.share", "onechip": "pro.bet.onechip"}.get(plan["how"], "stake.row")
+            return L(key, share=plan["share"], n=plan["each"], amount=each, pick=pick)
+        if plan["how"] == "share":
+            return L("stake.conf.nobank", share=plan["share"])
+        if outside:
+            if plan["how"] == "onechip":
+                return L("stake.conf.onechip", pick=pick)
+            return L("stake.conf.outside", n=plan["each"], amount=each, pick=pick)
+        nums = plan["numbers"]
+        if plan["how"] == "onechip":
+            return L("stake.conf.onechip", pick=str(nums[0]))
+        if len(nums) > 8:
+            return L("stake.conf.many", n=plan["each"], amount=each, m=len(nums))
+        return L("stake.conf.numbers", n=plan["each"], amount=each, numbers=L.numbers(nums))
+
+    def _plan(self, share: int, outside: bool, bet_numbers=()) -> dict:
+        """A bet with a proven edge, in chips: how much, and on which numbers for a numbers bet.
+
+        share is the stake as a percentage of the bankroll (see kelly_percent).
+        The least that can be staked is one chip, which for a small bankroll
+        is more than that share; chips are the smallest ones the player holds
+        (see _chips), and never more of them than are held. A numbers bet is
+        spread over as many of its best numbers as the chips cover.
+
+        how: "share" (bankroll unknown: only the percentage can be given),
+             "onechip" (the bankroll is a single chip) or "chips".
+        """
+        bank = self.bank()
+        unit, have, chips, _held = self._chips()
+        share = max(share, 1)
+        plan = {"how": "share", "share": share, "chips": chips, "each": 0, "staked": 0, "unit": unit,
+                "numbers": [] if outside else sorted(bet_numbers)}
+        if chips < 1:
+            return plan
+        total = max(1, min(have, chips * share // 100))         # chips to put down this spin
+        if outside:
+            plan.update(how="onechip" if chips <= 1 else "chips", each=total, staked=total)
+            return plan
         count = max(1, min(len(bet_numbers), total))            # how many of the bet's numbers that covers
         each = max(1, total // count)
         nums = sorted(bet_numbers[:count])
-        if chips <= 1 and nums:
-            return L("stake.conf.onechip", pick=str(nums[0]))
-        if count > 8:
-            return L("stake.conf.many", n=each, m=count)
-        return L("stake.conf.numbers", n=each, numbers=L.numbers(nums))
+        plan.update(how="onechip" if chips <= 1 and nums else "chips", each=each, staked=each * max(1, len(nums)),
+                    numbers=nums)
+        return plan
+
+    def _record(self, sig: E.Signal) -> str:
+        """How often a bet won, next to what a fair wheel would give."""
+        expected = sig.trials * sig.fair_p
+        return self.lang("of.expected", w=sig.wins, t=sig.trials,
+                         e=f"{expected:.0f}" if expected >= 10 else f"{expected:.1f}")
+
+    def _session_stop(self) -> tuple[str, str] | None:
+        """The session limit that has been reached, if any: (what to tell the player, colour).
+
+        Counted over the bets watched in this session, against the
+        bankroll as it would be without them (so chips bought or cashed in
+        between do not count as wins or losses).
+        """
+        L = self.lang
+        staked, returned = self.session
+        if self.bank_auto is None:                    # the chips are not being read: nothing to measure against
+            return None
+        net = returned - staked
+        budget = self.bank_auto - net
+        if staked and budget > 0:
+            if net <= -STOP_LOSS * budget:
+                return L("pro.stop.loss", x=L.tok(money(-net)), p=pct(-net / budget, 0)), WARN
+            if net >= STOP_WIN * budget:
+                return L("pro.stop.win", x=L.tok(money(net)), p=pct(net / budget, 0)), GOOD
+        return None
+
+    def _session_line(self, fun_pick: str) -> tuple[str, str]:
+        """What to tell a player who has no edge to bet on: the session limits
+        once one is reached, otherwise the least harmful way to play for fun."""
+        L = self.lang
+        stop = self._session_stop()
+        if stop is not None:
+            return stop
+        if self.bank_auto == 0:
+            return L("pro.broke"), WARN
+        unit, _have, chips, _held = self._chips()
+        if chips == 1:
+            return L("pro.fun.one", amount=L.tok(money(unit))), AMBER
+        return L("pro.fun", pick=fun_pick), MUTED
+
+    def _pro_call(self, spins: int, best: E.Signal | None, held: E.Signal | None, picked: list,
+                  rule: str | None, edges: dict) -> dict:
+        """The one decision a professional would make for the coming spin.
+
+        A professional bets only with a proven edge and sizes the bet from it:
+
+          * no evidence          -> skip the spin: every bet loses the house edge;
+          * a signal on watch    -> wait until it is confirmed (watching is free);
+          * a confirmed pattern that cannot speak about this spin (it needs the
+            previous result, which was not recorded) -> sit this spin out;
+          * a confirmed edge, or the game paying more than a fair wheel costs
+                                 -> bet half Kelly, capped at 10% of the bankroll.
+
+        While there is nothing to bet on, the session limits are called out.
+
+        best is the strongest evidence usable for this spin, held the strongest
+        pattern that is not; picked are the four outside picks of the grid.
+        Returns the state, the headline, three lines of (text, colour) and, for
+        a bet, what it covers and returns per unit (for the running tally).
+        """
+        L = self.lang
+        level = best.level if best is not None else E.NO_EVIDENCE
+        fun_pick = L.bet(picked[0].hyp)             # the colour pick: an even-money bet swings least
+
+        def what(sig: E.Signal) -> str:
+            """The bet, named as the start of a sentence."""
+            name = L.bet(sig.hyp) if sig.hyp.family == "outside" else L("pro.pattern")
+            return name[:1].upper() + name[1:]
+
+        state, tag, bet, share, why = "skip", "pro.tag.none", None, 0, ""
+        target: E.Signal | None = None              # an outside bet; None means the numbers
+        if level >= E.CONFIRMED:
+            state, tag, share = "bet", "pro.tag.sure", stake_percent(best, self.pay)
+            target = best if best.hyp.family == "outside" else None
+            sure = best.ev_low > 0
+            why = L("pro.bet.1" if sure else "pro.bet.1.est", what=what(best), count=self._record(best),
+                    ev=pct(best.ev_low if sure else best.ev_hat))
+        elif rule is not None:                      # profitable even on a fair wheel
+            ratio = {"even": self.pay.even, "dozen": self.pay.dozen, "straight": self.pay.straight}[rule]
+            state, tag, share = "bet", "pro.tag.rule", kelly_percent(edges[rule], ratio - 1.0)
+            target = {"even": picked[0], "dozen": picked[3]}.get(rule)
+            why = L("rule.line", r=f"{ratio:g}", kind=L(f"kind.{rule}"), ev=pct(edges[rule]))
+        elif held is not None and held.level >= E.CONFIRMED:
+            state, tag = "hold", "pro.tag.sure"
+        elif level >= E.WATCH or held is not None:
+            state, tag = "wait", "pro.tag.watch"
+
+        if state == "bet":
+            plan = self._plan(share, target is not None, self._bet_numbers)
+            nums, how = plan["numbers"], plan["how"]
+            pick = L.bet(target.hyp) if target is not None else L("pro.number", n=nums[0]) if len(nums) == 1 else ""
+            if pick:
+                head = (L("pro.bet.share", share=plan["share"], pick=pick) if how == "share" else
+                        L("pro.bet.onechip", pick=pick) if how == "onechip" else
+                        L("pro.bet.chips", n=plan["each"], pick=pick))
+                second = L("pro.size", share=plan["share"])
+            else:
+                head = (L("pro.bet.share.each", share=plan["share"], m=len(nums)) if how == "share" else
+                        L("pro.bet.each", n=plan["each"], m=len(nums)))
+                second = (L("pro.numbers", numbers=L.numbers(nums)) if len(nums) <= PRO_LIST_MAX
+                          else L("pro.numbers.details"))
+            bank = L.tok(money(self.bank()))
+            total = L.tok(money(plan["staked"] * plan["unit"]))
+            if how == "share":
+                third = (L("pro.broke"), WARN) if self.bank_auto == 0 else (L("pro.nobank"), MUTED)
+            elif plan["chips"] <= 1:
+                third = (L("pro.allin"), AMBER)
+            elif plan["staked"] * 100 > 2 * plan["share"] * plan["chips"]:    # the chip size forces more than full Kelly
+                third = (L("pro.over", total=total, amount=bank), AMBER)
+            else:
+                third = (L("pro.bank", amount=bank, staked=plan["staked"], total=total), MUTED)
+            lines = [(why, TEXT), (second, TEXT if not pick else MUTED), third]
+            if target is not None:
+                bet = (target.hyp.members, target.hyp.total_return(self.pay))
+            elif nums:
+                bet = (frozenset(nums), self.pay.straight / len(nums))
+            self._stake_numbers = nums
+        elif state == "hold":
+            head = L("pro.hold")
+            lines = [(L("pro.hold.1"), TEXT), (L("pro.hold.2"), MUTED), self._session_line(fun_pick)]
+        elif state == "wait":
+            sig = best if level >= E.WATCH else held
+            head = L("pro.wait")
+            lines = [(L("pro.wait.1", what=what(sig), count=self._record(sig)), TEXT),
+                     (L("pro.wait.2"), MUTED), self._session_line(fun_pick)]
+        else:
+            head = L("pro.skip")
+            cost = max(0.0, -max(edges.values()))
+            lead = strength(self._top.adj_e, L("evidence.huge")) if self._top is not None else "0"
+            lines = [(L("pro.skip.1", n=spins), TEXT), (L("pro.skip.2", e=lead, edge=pct(cost)), MUTED),
+                     self._session_line(fun_pick)]
+        return {"state": state, "head": head, "tag": L(tag), "lines": lines, "bet": bet}
 
     def suggest(self, v: E.Verdict) -> dict:
         """What to show for the next spin.
@@ -841,6 +1146,9 @@ class App:
         L = self.lang
         self._num_lead = None
         self._bet_numbers = []
+        self._stake_numbers = []
+        self._lean = (0.0, 0.0, 0.0)
+        self._top = v.best
         n = v.spins
         if n == 0:
             return {"kind": "text", "title": L("wait.title"), "title_color": TEXT,
@@ -854,6 +1162,8 @@ class App:
 
         # The previous result is used only when it is known to be the previous one.
         live = self._sequence_live()
+        parts = self.analyzer.score_parts(use_sequence=live)
+        self._lean = tuple(parts[k][0] for k in ("frequency", "distance", "gap"))
         scores = self.analyzer.next_scores(use_sequence=live)
         by_key = {s.hyp.key: s for s in v.outside}
         groups = [[by_key[k] for k in keys] for _cap, keys, _labels in OUTSIDE_PICKS]   # colour, parity, half, dozen
@@ -882,16 +1192,17 @@ class App:
         # A number pattern with real evidence gives the numbers directly: its
         # three best for the grid, all of them (best first) for the stake.
         lead, num_level = None, E.NO_EVIDENCE
+        held = None                   # the strongest pattern that cannot say anything about this spin
         cands = [s for s in v.signals
-                 if s.hyp.family != "outside" and s.trials > 0 and s.level >= E.WATCH
-                 and (live or not s.hyp.sequential)]
+                 if s.hyp.family != "outside" and s.trials > 0 and s.level >= E.WATCH]
         for s in sorted(cands, key=lambda s: -s.adj_e):
             full = self.analyzer.numbers_for(s.hyp, next_follows=live)
-            if full:
+            if not full:              # e.g. it needs the previous result, and that was not recorded
+                held = held or s
+            elif lead is None:
                 lead, num_level = s, s.level
                 self._num_lead = s
                 self._bet_numbers = sorted(full, key=lambda x: -scores[x])
-                break
         if lead is not None:
             # Always three numbers on the grid: the bet's best, topped up with
             # the next most likely ones when the bet itself covers fewer.
@@ -954,20 +1265,37 @@ class App:
                 self._bet_numbers = sorted(range(E.N_POCKETS), key=lambda x: -scores[x])
 
         evidence = [s for g, s in enumerate(picked) if framed[g]] + ([lead] if lead is not None else [])
+        # The three "2 to 1" rows have no box on the grid, but they are tested like every other bet.
+        row = max((s for s in v.outside if s.hyp.key.startswith("col")), key=lambda s: s.adj_e, default=None)
+        if row is not None and row.level >= E.WATCH:
+            evidence.append(row)
         best_sig = max(evidence, key=lambda s: s.adj_e) if evidence else None
         level = best_sig.level if best_sig is not None else E.NO_EVIDENCE
-        pick_text = ""
+        pick_text, boxed = "", row is None or best_sig is not row
         if best_sig is not None and best_sig.hyp.family == "outside":
-            pick_text = cells[picked.index(best_sig)]["text"]
+            pick_text = cells[picked.index(best_sig)]["text"] if boxed else L.bet(best_sig.hyp)
+        pro = self._pro_call(n, best_sig, held, picked, rule, edges)
         offer = {"out": [(s.hyp.members, s.hyp.total_return(self.pay)) for s in picked],
-                 "num": (frozenset(numbers), self.pay.straight / len(numbers))}
+                 "num": (frozenset(numbers), self.pay.straight / len(numbers)), "pro": pro["bet"]}
         out = {"kind": "grid", "title": L("grid.title"), "title_color": TEXT, "level": level,
-               "cells": cells, "numbers": numbers, "num_level": num_level,
-               "stake": self.stake_line(level, best_sig, pick_text, self._bet_numbers), "offer": offer}
+               "cells": cells, "numbers": numbers, "num_level": num_level, "pro": pro, "stake_color": MUTED,
+               "stake": self.stake_line(level, best_sig, pick_text, self._bet_numbers, boxed), "offer": offer}
         if rule is not None:
             ratio = {"even": self.pay.even, "dozen": self.pay.dozen, "straight": self.pay.straight}[rule]
             out.update(level=E.CONFIRMED, title=L("rule.title"), title_color=GOOD,
                        stake=L("rule.line", r=f"{ratio:g}", kind=L(f"kind.{rule}"), ev=pct(edges[rule])))
+        # How far the picks can be trusted, in a word. With nothing on watch and
+        # no ingredient of the rating leaning anywhere, they are a random choice.
+        out["conf"] = CONFIDENCE[out["level"]]
+        if out["level"] < E.WATCH and max(self._lean) < LEAN_MIN:
+            out["conf"] = ("conf.none", MUTED)
+        # With nothing proven to bet on, a session limit that has been reached comes first.
+        if out["level"] < E.CONFIRMED:
+            stop = self._session_stop()
+            if stop is not None:
+                out.update(stake=stop[0], stake_color=stop[1])
+            elif self.bank_auto == 0:
+                out.update(stake=L("pro.broke"), stake_color=WARN)
         return out
 
     def _draw_suggestion(self, s: dict) -> None:
@@ -975,12 +1303,25 @@ class App:
         c.delete("all")
         near = BOX_W - 4 if L.rtl else 4
         far = 4 if L.rtl else BOX_W - 4
+        if s["kind"] == "grid" and self.pro:
+            # PRO mode: one decision with a traffic light, and the reasons under it.
+            p = s["pro"]
+            light = PRO_LIGHT[p["state"]]
+            c.create_text(near, 10, text=L.para(L("pro.title")), anchor=L.anchor, fill=MUTED, font=F_SMALL)
+            c.create_text(far, 10, text=L.para(p["tag"]), anchor=L.far_anchor, fill=light, font=F_SMALL)
+            x0 = near - 14 if L.rtl else near
+            c.create_oval(x0, 27, x0 + 14, 41, fill=light, outline="")
+            c.create_text(near - 22 if L.rtl else near + 22, 34, text=L.para(p["head"]), anchor=L.anchor,
+                          fill=PRO_HEAD[p["state"]], font=F_CALL)
+            for y, font, (text, color) in zip((59, 78, 97), (F_BODY, F_SMALL, F_SMALL), p["lines"]):
+                c.create_text(near, y, text=L.para(text), anchor=L.anchor, fill=color, font=font)
+            return
         c.create_text(near, 13, text=L.para(s["title"]), anchor=L.anchor, fill=s["title_color"], font=F_TITLE)
         if s["kind"] == "text":
             for i, (text, color) in enumerate(s["lines"]):
                 c.create_text(near, 44 + i * 22, text=L.para(text), anchor=L.anchor, fill=color, font=F_BODY)
             return
-        key, color = CONFIDENCE[s["level"]]
+        key, color = s["conf"]
         c.create_text(far, 13, text=L.para(L(key)), anchor=L.far_anchor, fill=color, font=F_HEAD)
 
         def frame(level: int) -> dict:
@@ -1001,7 +1342,7 @@ class App:
             left = x0 + i * 38
             c.create_rectangle(left, 49, left + 34, 79, fill=CHIP[E.color_of(num)], **frame(s["num_level"]))
             c.create_text(left + 17, 64, text=str(num), fill="white", font=F_CHIP)
-        c.create_text(near, 96, text=L.para(s["stake"]), anchor=L.anchor, fill=MUTED, font=F_SMALL)
+        c.create_text(near, 96, text=L.para(s["stake"]), anchor=L.anchor, fill=s["stake_color"], font=F_SMALL)
 
     def _details_text(self, v: E.Verdict) -> str:
         L = self.lang
@@ -1021,25 +1362,39 @@ class App:
         lines.append(L("stats.how"))
         num = self._num_lead
         if num is not None:             # the numbers come from a pattern with real evidence
-            expected = num.trials * num.fair_p
-            count = L("of.expected", w=num.wins, t=num.trials,
-                      e=f"{expected:.0f}" if expected >= 10 else f"{expected:.1f}")
-            lines.append(L("stats.why", reason=L.why(num.hyp, count)))
-            if len(self._bet_numbers) > 3:
-                lines.append(L("stats.betlist", numbers=L.numbers(sorted(self._bet_numbers))))
+            lines.append(L("stats.why", reason=L.why(num.hyp, self._record(num))))
+        elif max(self._lean) < LEAN_MIN:
+            lines.append(L("stats.lean.none"))
+        if num is not None or max(self._lean) >= LEAN_MIN:
+            lines.append(L("stats.lean", **{k: f"{w:.2f}" for k, w in zip("fdg", self._lean)}))
+        # the strongest candidate of all, however weak: how far it is from being a bet
+        top = v.best
+        if top is not None and top.trials and top is not num:
+            reason = (L("why.outside", bet=L.bet(top.hyp), count=self._record(top))
+                      if top.hyp.family == "outside" else L.why(top.hyp, self._record(top)))
+            lines.append(L("stats.lead", reason=reason, e=strength(top.adj_e, L("evidence.huge"))))
+        # every number the stake goes on (else every number of the framed pattern)
+        listed = (self._stake_numbers if len(self._stake_numbers) > 3
+                  else self._bet_numbers if num is not None else [])
+        if len(listed) > 3:
+            lines.append(L("stats.betlist", numbers=L.numbers(sorted(listed))))
 
         def net(x: float) -> str:
             if abs(x) < 0.05:
                 return L("paper.flat")
             return L("paper.up" if x > 0 else "paper.down", x=f"{abs(x):.1f}")
 
-        ob, ow, onet, nb, nw, nnet = self.paper
+        ob, ow, onet, nb, nw, nnet, judged, called, won, pnet = self.paper
         if ob or nb:
             lines.append(L("stats.paper", ow=ow, ob=ob, onet=net(onet), nw=nw, nb=nb, nnet=net(nnet)))
+        if called:
+            lines.append(L("stats.pro", n=judged, b=called, w=won, net=net(pnet)))
+        elif judged:
+            lines.append(L("stats.pro.none", n=judged))
 
         # the player's chips and what the game pays, as read from the game
         if self.bank_auto is not None:
-            lines.append(L("stats.bank", amount=L.tok(money(self.bank_auto)), chips=self.bank_auto // CHIP_VALUE))
+            lines.append(L("stats.bank", amount=L.tok(money(self.bank_auto)), chips=self._chips()[3]))
         if self.session[0]:
             staked, returned = self.session
             lines.append(L("stats.session", staked=L.tok(money(staked)), returned=L.tok(money(returned)),
@@ -1064,7 +1419,7 @@ class App:
         self._offer = s["offer"]
         if self.notice is not None:
             kind, extra = self.notice
-            warn = WARN if kind == "error" else AMBER
+            warn = WARN if kind == "error" else GOOD if kind == "session" else AMBER
             second = extra if kind == "error" else L(f"note.{kind}.2")
             s = {"kind": "text", "title": L(f"note.{kind}.1"), "title_color": warn, "lines": [(second, warn)]}
         self._draw_suggestion(s)
@@ -1084,15 +1439,23 @@ class App:
 
         extra = L("count.unread", k=self.missed) if self.missed else ""
         self.count.config(text=L.para(L("count", n=v.spins) + extra))
+        # The outside picks shown so far against what chance alone wins: three
+        # even-money picks (18 numbers of 37) and a dozen (12 of 37) each spin.
+        played, won = self.paper[0], self.paper[1]
+        chance = (3 * 18 + 12) / (4 * E.N_POCKETS)
+        record = L.para(L("record", w=won, b=played, e=f"{played * chance:.0f}")) if played else ""
+        if self._small_font.measure(record) > CTL_W:         # large counts: the rates say the same in less room
+            record = L.para(L("record.rate", w=pct(won / played), e=pct(chance)))
+        self.record.config(text=record)
 
-        self.stats.config(text=L.para(self._details_text(v)))
-        bank = self.bankroll
+        self.stats.config(text=L.para(self._details_text(v), wrap=True))
+        bank = self.bank()
         rules = (L("strat.bank.2", unit=L.tok(money(bank / 100)), loss=L.tok(money(bank * 0.2)),
                    gain=L.tok(money(bank * 0.3))) if bank else L("strat.bank.2.nobank"))
         texts = [L("strat.wheel.head"), L("strat.wheel.1") + "\n" + L("strat.wheel.2"),
                  L("strat.bank.head"), L("strat.bank.1") + "\n" + rules + "\n" + L("strat.same")]
         for lab, text in zip(self.strat_labels, texts):
-            lab.config(text=L.para(text))
+            lab.config(text=L.para(text, wrap=True))
 
     # ---- self test (renders the bar with sample data and saves pictures) --
     def run_selftest(self) -> None:
@@ -1124,6 +1487,9 @@ class App:
         os.makedirs(out, exist_ok=True)
         if not self.lang.rtl:
             self.switch_language()
+        if self.pro:
+            self.toggle_pro()
+        self.paper = no_tally()
         self.bankroll = 0
         self.bank_var.set("")
         shot("01_ar_empty.png")
@@ -1141,7 +1507,8 @@ class App:
         self.bank_auto = None
         self.bankroll = 850000
         self.bank_var.set("850,000")
-        self.paper = [15, 7, -1.0, 12, 3, 9.6]
+        sample = [56, 24, -4.0, 14, 1, -2.0, 14, 0, 0, 0.0]     # a record that fits 14 scored spins
+        self.paper = list(sample)
         shot("03_ar_real15_bankroll.png")
         self.toggle_details()
         shot("04_ar_details.png")
@@ -1149,6 +1516,28 @@ class App:
         shot("05_en_details.png")
         self.toggle_details()
         shot("06_en_real15.png")
+        # the least that can be staked is the smallest chip really held
+        kept, self.session = self.session, [0, 0]
+        self.tray, self.bank_auto = (0, 0, 0, 1, 0), 50_000        # one 50K chip: staking it is staking everything
+        shot("06e_en_one_big_chip.png")
+        self.tray, self.bank_auto = (3, 0, 0, 0, 0), 3000          # three 1K chips: one is a third of them
+        shot("06f_en_few_chips.png")
+        self.switch_language()
+        shot("06g_ar_few_chips.png")
+        self.tray, self.bank_auto = (0, 0, 0, 1, 0), 50_000
+        shot("06h_ar_one_big_chip.png")
+        self.switch_language()
+        self.tray, self.session = None, kept
+        # down 4,000 of the 10,000 brought to the table: the stop-loss replaces the stake line
+        self.bank_auto, self.session = 6000, [5000, 1000]
+        shot("06b_en_stop_loss.png")
+        self.switch_language()
+        shot("06c_ar_stop_loss.png")
+        self.bank_auto, self.session = 0, [0, 0]
+        shot("06d_ar_no_chips.png")
+        self.switch_language()
+        self.bank_auto = None
+        self.paper = no_tally()
         # a perfectly even history: nothing leans anywhere
         self.analyzer.clear()
         even = [n for n in range(37) for _ in range(40)]
@@ -1186,6 +1575,92 @@ class App:
         self.notice = ("missed", "")
         self.handle(("status", "hidden", None))
         shot("13_ar_notice.png")
+        self.missed = 0
+        self.notice = ("session", "")              # what the "New session" button shows for a few seconds
+        shot("13b_ar_new_session.png")
+        self.switch_language()
+        shot("13c_en_new_session.png")
+        self.switch_language()
+        self.notice = None
+        self.handle(("status", "betting", "screen"))
+
+        # PRO mode: the professional's call in each of its states, in both languages
+        def both(name):
+            for code in ("ar", "en"):
+                if self.lang.code != code:
+                    self.switch_language()
+                shot(f"{name}_{code}.png")
+
+        red_heavy = list(self.analyzer.results)
+        self.toggle_pro()
+        self.session = [0, 0]
+        self.bank_var.set("")
+        self.bankroll, self.bank_auto = 0, 200_000
+        both("20_pro_bet_outside")                 # a confirmed colour bias, 200 chips
+        self.tray, self.bank_auto = (3, 2, 1, 0, 0), 38_000        # mixed chips: the stake is in the smallest held
+        both("20b_pro_bet_mixed_chips")
+        self.tray, self.bank_auto = (0, 0, 0, 2, 0), 100_000       # two 50K chips: one is far above the safe size
+        both("20c_pro_bet_big_chips")
+        self.tray = None
+        self.bank_auto = 1000
+        both("21_pro_bet_one_chip")
+        self.bank_auto = None
+        both("22_pro_bet_no_bankroll")
+        real_session()                             # nothing to bet on
+        self.paper = list(sample)
+        self.bank_auto = 50_000
+        both("23_pro_skip")
+        self.bank_auto = 1000
+        both("23_pro_skip_one_chip")
+        self.bank_auto, self.session = 6000, [5000, 1000]
+        both("24_pro_skip_stop_loss")
+        self.bank_auto, self.session = 9000, [3000, 7000]
+        both("25_pro_skip_stop_win")
+        self.bank_auto, self.session = 0, [0, 0]
+        both("26_pro_skip_no_chips")
+        self.paper = no_tally()
+        # the 12-pocket habit again: on watch, then confirmed
+        self.bank_auto = 200_000
+        self.analyzer.clear()
+        pos = 0
+        seen = set()
+        for i in range(120):
+            pos = (pos + 12 + rnd.choice([-4, -3, -2, -1, 0, 0, 1, 2, 3, 4, 9, -9, 15])) % 37
+            self.analyzer.add(E.WHEEL[pos])
+            level = self.analyzer.verdict().level
+            if level in (E.WATCH, E.CONFIRMED) and level not in seen:
+                seen.add(level)
+                both("27_pro_wait" if level == E.WATCH else "28_pro_bet_numbers")
+            if level == E.CONFIRMED:
+                break
+        self.bank_auto = 4000
+        both("29_pro_bet_numbers_few_chips")
+        self.bank_auto = 200_000
+        self.gap_pending = True                    # the previous result was not recorded
+        both("30_pro_hold")
+        self.gap_pending = False
+        self.observed["straight"] = [38.0, 38.0]   # the game paying more than a fair wheel costs
+        self._update_payouts()
+        real_session()
+        both("31_pro_bet_payout_rule")
+        self.observed["straight"] = []
+        self._update_payouts()
+        self.analyzer.clear()
+        for n in red_heavy:
+            self.analyzer.add(n)
+        self.paper = [3600, 1810, -40.0, 900, 70, -60.0, 900, 310, 190, 70.0]
+        self.toggle_details()
+        both("32_pro_details")
+        self.toggle_details()
+        # a wheel that favours the bottom "2 to 1" row, a bet with no box on the grid
+        self.analyzer.clear()
+        bottom = sorted(range(1, 37, 3))
+        for _ in range(700):
+            self.analyzer.add(rnd.choice(bottom) if rnd.random() < 0.25 else rnd.randrange(37))
+        self.paper = no_tally()
+        both("33_pro_bet_row")
+        self.toggle_pro()
+        both("34_grid_bet_row")
         print("selftest:", "; ".join(stages))
         self.root.destroy()
 

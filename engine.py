@@ -46,9 +46,14 @@ _LOGIT_SHIFTS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
 KAPPAS = (1.0, 2.5, 6.0)
 RECENCY_WINDOWS = (6, 12, 18, 24, 36)
 FAIR_EV = -1.0 / N_POCKETS   # -2.70% on every standard bet
-# Pseudo-counts that pull next_scores() towards "all numbers equally likely".
-PRIOR_NUMBER = 4.0           # per number
-PRIOR_OFFSET = 1.0           # per wheel distance
+# next_scores(): priors, counted in observations, that hold each ingredient
+# back while the history is short, and the classes of "how many spins since
+# this number last came up".
+PRIOR_NUMBER = 20.0          # per number
+PRIOR_OFFSET = 3.0           # per wheel distance
+PRIOR_GAP = 100.0            # in all
+GAP_EDGES = (6, 12, 24, 48)  # up to 6 spins ago, up to 12, 24, 48, longer
+LEAN_Z = 1.2816              # an ingredient counts once its scatter beats what chance gives 9 times in 10
 
 # Share of the false-alarm budget given to each family of candidates (sums to 1).
 FAMILY_WEIGHT = {
@@ -250,6 +255,35 @@ def log_evalue(wins: int, trials: int, breakeven: float) -> float:
     return _mix([wins * a + (trials - wins) * b for a, b in _step_logs(breakeven)])
 
 
+def chi2_point(df: int, z: float) -> float:
+    """The value a chi-square with df degrees of freedom exceeds as often as a
+    standard normal exceeds z (Wilson-Hilferty; within 1% from df = 3 up)."""
+    a = 2.0 / (9.0 * df)
+    return df * (1.0 - a + z * math.sqrt(a)) ** 3
+
+
+def lean(observed, expected, prior: float) -> float:
+    """How far a set of counts may be trusted over what a fair wheel expects: 0 not at all, 1 fully.
+
+    Three limits apply:
+
+      * with fewer observations than cells the counts say nothing;
+      * the counts must scatter more than chance usually scatters them. The
+        weight is 1 - c / chi-square, where c is the value a fair wheel stays
+        under 9 times in 10 (LEAN_Z): zero for anything chance alone easily
+        produces, near one for counts far from fair;
+      * a prior worth `prior` observations, so a short history cannot lean far.
+    """
+    cells = [(o, e) for o, e in zip(observed, expected) if e > 0]
+    total = sum(e for _o, e in cells)
+    if len(cells) < 2 or total < len(cells):
+        return 0.0
+    chi2 = sum((o - e) ** 2 / e for o, e in cells)
+    if chi2 <= 0:
+        return 0.0
+    return max(0.0, min(total / (total + prior), 1.0 - chi2_point(len(cells) - 1, LEAN_Z) / chi2))
+
+
 def wilson_lower(wins: int, trials: int, z: float = 1.96) -> float:
     if trials <= 0:
         return 0.0
@@ -338,6 +372,7 @@ class Analyzer:
         self.results: list[int] = []
         self.breaks: set[int] = set()   # indices that start a new unbroken run
         self._rec = None                # running state of the memory tests
+        self._gap = None                # running state of the "spins since last seen" tally
 
     # ---- history -----------------------------------------------------
     def add(self, n: int) -> None:
@@ -352,7 +387,7 @@ class Analyzer:
         if end in self.breaks:          # a pending break moves down with the history
             self.breaks.discard(end)
             self.breaks.add(end - 1)
-        self._rec = None
+        self._rec = self._gap = None
         return self.results.pop()
 
     def mark_break(self) -> None:
@@ -363,7 +398,7 @@ class Analyzer:
     def clear(self) -> None:
         self.results.clear()
         self.breaks.clear()
-        self._rec = None
+        self._rec = self._gap = None
 
     # ---- histograms --------------------------------------------------
     def number_counts(self) -> list[int]:
@@ -502,28 +537,96 @@ class Analyzer:
                               numbers_now=numbers))
         return out
 
-    def next_scores(self, use_sequence: bool = True) -> list[float]:
-        """Rough estimate of each number's chance on the next spin (sums to 1).
+    @staticmethod
+    def _gap_class(gap: int) -> int:
+        for i, edge in enumerate(GAP_EDGES):
+            if gap <= edge:
+                return i
+        return len(GAP_EDGES)
 
-        It blends how often each number has come up with how far, in wheel
-        pockets, results tend to land from the one before. Both parts are
-        shrunk hard towards "all equal", so with little data the estimate is
-        nearly flat. It is a ranking aid for the bar's picks, not evidence:
-        whether any bet is actually profitable is decided by signals().
+    def _gaps(self) -> dict:
+        """Running tally of results by how long ago their number had last come up.
+
+        Before each spin every number belongs to a class (see GAP_EDGES) by
+        the spins since it was last seen; a number not seen yet counts from
+        the start of the record. hits[c] is how often the result came from
+        class c, exp[c] what a fair wheel expects (the class's share of the
+        37 pockets, summed over the spins).
         """
-        n = len(self.results)
+        res = self.results
+        st = self._gap
+        if st is None or st["done"] > len(res) or st["tail"] != res[:st["done"]][-3:]:
+            classes = len(GAP_EDGES) + 1
+            st = self._gap = {"done": 0, "tail": [], "last": [-1] * N_POCKETS,
+                              "hits": [0] * classes, "exp": [0.0] * classes}
+        last = st["last"]
+        for t in range(st["done"], len(res)):
+            sizes = [0] * len(st["hits"])
+            for seen in last:
+                sizes[self._gap_class(t - seen)] += 1
+            for c, size in enumerate(sizes):
+                st["exp"][c] += size / N_POCKETS
+            st["hits"][self._gap_class(t - last[res[t]])] += 1
+            last[res[t]] = t
+        st["done"] = len(res)
+        st["tail"] = res[-3:]
+        return st
+
+    def score_parts(self, use_sequence: bool = True) -> dict:
+        """The three ingredients of next_scores(): for each, how far it is trusted (0..1)
+        and the factor it gives every number."""
+        res = self.results
+        n = len(res)
+        flat = [1.0] * N_POCKETS
+        parts = {"frequency": (0.0, flat), "distance": (0.0, flat), "gap": (0.0, flat)}
+        if not n:
+            return parts
+        # 1. how often each number has come up
         counts = self.number_counts()
-        scores = [(c + PRIOR_NUMBER) / (n + N_POCKETS * PRIOR_NUMBER) for c in counts]
+        fair = n / N_POCKETS
+        w = lean(counts, [fair] * N_POCKETS, PRIOR_NUMBER * N_POCKETS)
+        parts["frequency"] = (w, [1.0 + w * (c / fair - 1.0) for c in counts])
+        # 2. how far, in wheel pockets, results land from the one before
         if use_sequence and n >= 2:
             off = self.offset_counts()
             t = sum(off)
-            raw = [(c + PRIOR_OFFSET) / (t + N_POCKETS * PRIOR_OFFSET) for c in off]
-            # A wheel's physics is smooth: neighbouring distances share evidence.
-            kernel = (1, 2, 3, 2, 1)
-            smooth = [sum(k * raw[(d + j - 2) % N_POCKETS] for j, k in enumerate(kernel)) / sum(kernel)
-                      for d in range(N_POCKETS)]
-            last = POS[self.results[-1]]
-            scores = [s * smooth[(POS[x] - last) % N_POCKETS] for x, s in enumerate(scores)]
+            if t:
+                fair = t / N_POCKETS
+                w = lean(off, [fair] * N_POCKETS, PRIOR_OFFSET * N_POCKETS)
+                raw = [1.0 + w * (c / fair - 1.0) for c in off]
+                # A wheel's physics is smooth: neighbouring distances share evidence.
+                kernel = (1, 2, 3, 2, 1)
+                smooth = [sum(k * raw[(d + j - 2) % N_POCKETS] for j, k in enumerate(kernel)) / sum(kernel)
+                          for d in range(N_POCKETS)]
+                last = POS[res[-1]]
+                parts["distance"] = (w, [smooth[(POS[x] - last) % N_POCKETS] for x in range(N_POCKETS)])
+        # 3. how long since each number last came up (a generator that avoids, or favours, repeats)
+        st = self._gaps()
+        w = lean(st["hits"], st["exp"], PRIOR_GAP)
+        by_class = [1.0 + w * (h / e - 1.0) if e > 0 else 1.0 for h, e in zip(st["hits"], st["exp"])]
+        parts["gap"] = (w, [by_class[self._gap_class(n - seen)] for seen in st["last"]])
+        return parts
+
+    def next_scores(self, use_sequence: bool = True) -> list[float]:
+        """Rough estimate of each number's chance on the next spin (sums to 1).
+
+        Three ingredients are multiplied: how often each number has come up,
+        how far results tend to land from the one before, and how long since
+        each number last came up. Each one counts only once its counts scatter
+        more than a fair wheel usually scatters them (see lean()), so on a
+        fair wheel the estimate is flat nearly all the time instead of
+        chasing whichever numbers happened to come up most.
+
+        It is a ranking aid for the bar's picks, not evidence: whether any bet
+        is actually profitable is decided by signals().
+        """
+        scores = [1.0] * N_POCKETS
+        for _weight, factors in self.score_parts(use_sequence).values():
+            scores = [s * max(f, 1e-6) for s, f in zip(scores, factors)]
+        # Exact ties are broken differently from spin to spin: when nothing
+        # leans anywhere, no number deserves to be shown every time.
+        n = len(self.results)
+        scores = [s * (1.0 + 1e-9 * ((x * 7919 + n * 104729) % 1009)) for x, s in enumerate(scores)]
         total = sum(scores)
         return [s / total for s in scores]
 
